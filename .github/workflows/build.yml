@@ -1,4 +1,6 @@
-name: Build Debug APK
+
+       name: Set up Android SDK
+      uses: android-actions/setup-android@v4
 
 on:
   push:
