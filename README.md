@@ -4,7 +4,7 @@ L802-03DC 스마트안경(Genimiro 앱 버전, JL7018F 칩셋)을 **블루투스
 안경 마이크로 말하면 **Gemini API**가 번역하고 번역문을 화면에 표시하면서 안경 스피커로 읽어 주는 안드로이드 앱입니다.
 
 - 대상 기기: 안드로이드 8.0(API 26) 이상 — 개발·테스트 기준 **Galaxy S24**
-- 번역 엔진: **Gemini API 무료 등급** (`gemini-2.5-flash` 기본, 모델명은 설정에서 변경 가능)
+- 번역 엔진: **Gemini API 무료 등급** (`gemini-3.5-flash-lite` 기본, 모델명은 설정에서 변경 가능)
 - 비용: 사용자가 [Google AI Studio](https://aistudio.google.com/apikey)에서 발급한 **무료 API 키**를 앱 설정 화면에 직접 입력
 - API 키는 휴대폰의 앱 전용 저장소(`SharedPreferences`)에만 저장됩니다. **코드·저장소에는 어떤 키도 포함되어 있지 않습니다.**
 
@@ -41,7 +41,7 @@ Genimiro 순정 앱이나 안경의 카메라 BLE/Wi-Fi 프로토콜은 건드�
 1. 휴대폰 브라우저에서 <https://aistudio.google.com/apikey> 접속 (Google 계정 로그인)
 2. **Create API key** → 프로젝트 선택 → 생성된 키 복사
 3. 앱 오른쪽 위 **⚙ 설정** → **Gemini API 키** 칸에 붙여넣기 → **저장**
-4. 모델명은 기본값 `gemini-2.5-flash`(무료 등급 Flash) 그대로 두면 됩니다.
+4. 모델명은 기본값 `gemini-3.5-flash-lite`(무료 등급 Flash Lite) 그대로 두면 됩니다.
 
 > 무료 등급은 분당 요청 수·하루 요청 수 한도가 있습니다. 한 번 발화당 요청 1회를 사용하고, 한도 초과(HTTP 429) 시 화면에 안내가 표시됩니다.
 > API 키는 기기 밖으로 나가지 않으며, GitHub 저장소에는 절대 커밋하지 마세요(`.gitignore`에 `local.properties`, `*.keystore` 등이 제외되어 있습니다).

@@ -24,7 +24,7 @@ class AppSettings(context: Context) {
         }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         private const val PREFS_NAME = "l802_translator_settings"
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_MODEL = "gemini_model"
