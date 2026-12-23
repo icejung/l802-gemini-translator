@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Phone camera captures are written to cacheDir/camera and shared with the camera app via FileProvider. -->
+    <cache-path
+        name="camera_captures"
+        path="camera/" />
+</paths>

@@ -3,6 +3,7 @@ package com.icejung.l802translator
 import android.app.Application
 import android.content.Intent
 import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,9 +12,12 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,8 +25,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class UiPhase { IDLE, LISTENING, TRANSLATING, SPEAKING }
+
+enum class ImagePhase { IDLE, LOADING, ANALYZING, RESULT }
+
+data class ImageUiState(
+    val hasImage: Boolean = false,
+    val preview: ImageBitmap? = null,
+    val question: String = "",
+    val phase: ImagePhase = ImagePhase.IDLE,
+    val resultText: String = "",
+    val statusMessage: String = "사진을 촬영하거나 갤러리에서 선택하세요",
+    val speaking: Boolean = false,
+    val autoRead: Boolean = true,
+    val errorMessage: String? = null,
+)
 
 data class ConversationEntry(
     val id: Long,
@@ -68,6 +87,14 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         )
     )
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
+
+    private val _imageState = MutableStateFlow(ImageUiState(autoRead = settings.imageAutoRead))
+    val imageState: StateFlow<ImageUiState> = _imageState.asStateFlow()
+
+    private var pendingImageBytes: ByteArray? = null
+    private var imageSpeakToken = 0
+    private var imageAnalyzeJob: Job? = null
+    private var imageLoadJob: Job? = null
 
     private var recognizer: SpeechRecognizer? = null
     private var sessionActive = false
@@ -134,8 +161,14 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun finishSpeakingIfCurrent(utteranceId: String?) {
-        val token = utteranceId?.toIntOrNull() ?: return
-        mainHandler.post { onSpeakFinished(token) }
+        val id = utteranceId ?: return
+        if (id.startsWith(IMAGE_UTTERANCE_PREFIX)) {
+            val token = id.removePrefix(IMAGE_UTTERANCE_PREFIX).toIntOrNull() ?: return
+            mainHandler.post { onImageSpeakFinished(token) }
+        } else {
+            val token = id.toIntOrNull() ?: return
+            mainHandler.post { onSpeakFinished(token) }
+        }
     }
 
     private fun speak(text: String, target: Lang) {
@@ -169,8 +202,9 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                 engine.setSpeechRate(1.0f)
             } catch (_: Exception) {
             }
+            val spokenText = sanitizeForSpeech(text).ifBlank { text }
             val result = try {
-                engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, token.toString())
+                engine.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, token.toString())
             } catch (_: Exception) {
                 TextToSpeech.ERROR
             }
@@ -194,6 +228,14 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             endSession(keepError = null, status = "번역 완료 — 듣기 버튼을 누르면 다시 시작합니다")
         }
+    }
+
+    private fun onImageSpeakFinished(token: Int) {
+        if (token != imageSpeakToken) return
+        _imageState.update {
+            it.copy(speaking = false, statusMessage = "읽기 완료 — ‘다시 듣기’로 다시 들을 수 있습니다")
+        }
+        if (!sessionActive) router.stopSco()
     }
 
     // ---------------------------------------------------------------------
@@ -454,6 +496,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             }
             return
         }
+        stopImageSpeech(updateStatus = false)
         sessionActive = true
         retryCount = 0
         speakToken++
@@ -597,6 +640,234 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // ---------------------------------------------------------------------
+    // Image translation / question answering
+    // ---------------------------------------------------------------------
+
+    fun loadImageFromUri(uri: Uri) {
+        imageLoadJob?.cancel()
+        imageAnalyzeJob?.cancel()
+        stopImageSpeech(updateStatus = false)
+        _imageState.update {
+            it.copy(
+                phase = ImagePhase.LOADING,
+                statusMessage = "사진 준비 중…",
+                resultText = "",
+                errorMessage = null,
+            )
+        }
+        imageLoadJob = viewModelScope.launch {
+            try {
+                val prepared = withContext(Dispatchers.IO) { ImageProcessor.load(app, uri) }
+                pendingImageBytes = prepared.jpegBytes
+                _imageState.update {
+                    it.copy(
+                        hasImage = true,
+                        preview = prepared.bitmap.asImageBitmap(),
+                        phase = ImagePhase.IDLE,
+                        statusMessage = "사진 준비 완료 — 번역·질문하기를 누르세요",
+                        resultText = "",
+                        errorMessage = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                pendingImageBytes = null
+                _imageState.update {
+                    it.copy(
+                        hasImage = false,
+                        preview = null,
+                        phase = ImagePhase.IDLE,
+                        statusMessage = "사진을 불러오지 못했습니다 — 다시 선택하세요",
+                        errorMessage = e.message ?: "사진을 불러오지 못했습니다.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun onCameraPermissionDenied() {
+        _imageState.update {
+            it.copy(errorMessage = "카메라 권한을 허용해야 사진을 촬영할 수 있습니다. 갤러리 선택은 권한 없이도 사용할 수 있습니다.")
+        }
+    }
+
+    fun onCameraCaptureFailed() {
+        _imageState.update {
+            it.copy(errorMessage = "카메라 촬영이 취소되었거나 실패했습니다. 다시 시도하세요.")
+        }
+    }
+
+    fun setImageQuestion(question: String) {
+        _imageState.update { it.copy(question = question) }
+    }
+
+    fun setAutoReadImage(enabled: Boolean) {
+        settings.imageAutoRead = enabled
+        _imageState.update { it.copy(autoRead = enabled) }
+    }
+
+    fun clearImage() {
+        imageLoadJob?.cancel()
+        imageAnalyzeJob?.cancel()
+        stopImageSpeech(updateStatus = false)
+        pendingImageBytes = null
+        _imageState.update { ImageUiState(autoRead = it.autoRead) }
+    }
+
+    fun dismissImageError() {
+        _imageState.update { it.copy(errorMessage = null) }
+    }
+
+    fun analyzeImage() {
+        val current = _imageState.value
+        if (current.phase == ImagePhase.ANALYZING || current.phase == ImagePhase.LOADING) return
+        val bytes = pendingImageBytes
+        if (bytes == null) {
+            _imageState.update { it.copy(errorMessage = "먼저 사진을 촬영하거나 갤러리에서 선택하세요.") }
+            return
+        }
+        if (settings.apiKey.isBlank()) {
+            _imageState.update {
+                it.copy(errorMessage = "Gemini API 키가 필요합니다. 오른쪽 위 설정(⚙)에서 Google AI Studio에서 발급받은 무료 키를 입력하세요.")
+            }
+            return
+        }
+        // 음성 세션(마이크·SCO)과 이미지 TTS가 겹치지 않도록 정리한다.
+        if (sessionActive) stopSession()
+        stopImageSpeech(updateStatus = false)
+
+        val target = _uiState.value.target
+        val question = current.question
+        val model = settings.model
+        val apiKey = settings.apiKey
+        _imageState.update {
+            it.copy(
+                phase = ImagePhase.ANALYZING,
+                statusMessage = "Gemini($model)가 사진 분석 중…",
+                resultText = "",
+                speaking = false,
+                errorMessage = null,
+            )
+        }
+        imageAnalyzeJob = viewModelScope.launch {
+            try {
+                val answer = gemini.analyzeImage(
+                    apiKey = apiKey,
+                    model = model,
+                    target = target,
+                    question = question,
+                    imageBytes = bytes,
+                    mimeType = "image/jpeg",
+                )
+                val autoRead = _imageState.value.autoRead
+                _imageState.update {
+                    it.copy(
+                        phase = ImagePhase.RESULT,
+                        resultText = answer,
+                        statusMessage = if (autoRead) "분석 완료" else "분석 완료 — ‘다시 듣기’를 누르면 읽어 줍니다",
+                        errorMessage = null,
+                    )
+                }
+                if (autoRead) speakImageResult(answer, target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _imageState.update {
+                    it.copy(
+                        phase = if (it.resultText.isBlank()) ImagePhase.IDLE else ImagePhase.RESULT,
+                        statusMessage = "오류 — 다시 시도하세요",
+                        errorMessage = e.message ?: e.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
+    fun speakImageResult(text: String? = null, target: Lang? = null) {
+        val content = (text ?: _imageState.value.resultText).trim()
+        if (content.isEmpty()) return
+        if (sessionActive) stopSession()
+        val targetLang = target ?: _uiState.value.target
+        val speechText = sanitizeForSpeech(content).ifBlank { content }
+        val token = ++imageSpeakToken
+        _imageState.update { it.copy(speaking = false, errorMessage = null) }
+        viewModelScope.launch {
+            var waited = 0
+            while (!ttsReady && waited < 2500) {
+                delay(150)
+                waited += 150
+            }
+            if (token != imageSpeakToken) return@launch
+            val engine = tts
+            if (!ttsReady || engine == null) {
+                _imageState.update {
+                    if (imageSpeakToken == token) it.copy(speaking = false, statusMessage = "TTS를 사용할 수 없어 화면 표시만 합니다") else it
+                }
+                return@launch
+            }
+            val langResult = try {
+                engine.setLanguage(targetLang.ttsLocale)
+            } catch (_: Exception) {
+                TextToSpeech.LANG_NOT_SUPPORTED
+            }
+            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                _imageState.update {
+                    if (imageSpeakToken == token) {
+                        it.copy(speaking = false, statusMessage = "TTS 음성 데이터가 없어 화면 표시만 합니다 (${targetLang.displayName})")
+                    } else it
+                }
+                return@launch
+            }
+            try {
+                engine.setSpeechRate(1.0f)
+            } catch (_: Exception) {
+            }
+            // 안경 스피커(HFP/SCO)로 출력한다.
+            router.startSco()
+            delay(400)
+            if (token != imageSpeakToken) {
+                if (!sessionActive) router.stopSco()
+                return@launch
+            }
+            val result = try {
+                engine.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, "$IMAGE_UTTERANCE_PREFIX$token")
+            } catch (_: Exception) {
+                TextToSpeech.ERROR
+            }
+            if (result == TextToSpeech.ERROR) {
+                if (!sessionActive) router.stopSco()
+                _imageState.update {
+                    if (imageSpeakToken == token) it.copy(speaking = false, statusMessage = "답변은 준비됐지만 음성 출력에 실패했습니다") else it
+                }
+            } else {
+                _imageState.update {
+                    if (imageSpeakToken == token) it.copy(speaking = true, statusMessage = "안경으로 읽는 중…") else it
+                }
+            }
+        }
+    }
+
+    fun stopImageSpeech() {
+        stopImageSpeech(updateStatus = true)
+    }
+
+    private fun stopImageSpeech(updateStatus: Boolean) {
+        imageSpeakToken++
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+        if (!sessionActive) router.stopSco()
+        _imageState.update {
+            it.copy(
+                speaking = false,
+                statusMessage = if (updateStatus && it.resultText.isNotBlank()) "읽기 정지 — ‘다시 듣기’를 누르면 다시 읽습니다" else it.statusMessage,
+            )
+        }
+    }
+
     private fun destroyRecognizer() {
         try {
             recognizer?.destroy()
@@ -609,7 +880,11 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         super.onCleared()
         sessionActive = false
         speakToken++
+        imageSpeakToken++
         restartJob?.cancel()
+        imageAnalyzeJob?.cancel()
+        imageLoadJob?.cancel()
+        pendingImageBytes = null
         destroyRecognizer()
         try {
             tts?.stop()
@@ -617,5 +892,9 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         } catch (_: Exception) {
         }
         router.stopSco()
+    }
+
+    companion object {
+        private const val IMAGE_UTTERANCE_PREFIX = "img:"
     }
 }

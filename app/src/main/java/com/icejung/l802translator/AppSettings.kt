@@ -23,10 +23,18 @@ class AppSettings(context: Context) {
             prefs.edit().putString(KEY_MODEL, value.trim().ifBlank { DEFAULT_MODEL }).apply()
         }
 
+    /** Whether an image analysis result is read aloud on the glasses automatically. */
+    var imageAutoRead: Boolean
+        get() = prefs.getBoolean(KEY_IMAGE_AUTO_READ, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_IMAGE_AUTO_READ, value).apply()
+        }
+
     companion object {
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         private const val PREFS_NAME = "l802_translator_settings"
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_MODEL = "gemini_model"
+        private const val KEY_IMAGE_AUTO_READ = "image_auto_read"
     }
 }
